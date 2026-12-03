@@ -236,7 +236,9 @@ export async function getCompressorAverageFlows(
         AND next_at <= sample_at + make_interval(mins => ${MAX_FLOW_SAMPLE_GAP_MINUTES})
     )
     SELECT station, unit,
-      (SUM(flow * seconds) / NULLIF(SUM(seconds), 0))::float8 AS "averageFlow",
+      -- Zero-flow samples (compressor idle) are left out of the average.
+      COALESCE(SUM(flow * seconds) FILTER (WHERE flow > 0)
+        / NULLIF(SUM(seconds) FILTER (WHERE flow > 0), 0), 0)::float8 AS "averageFlow",
       (SUM(seconds) / 3600)::float8 AS "coveredHours"
     FROM weighted
     WHERE seconds > 0

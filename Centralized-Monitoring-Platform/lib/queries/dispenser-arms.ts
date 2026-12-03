@@ -11,6 +11,10 @@ export type DispenserArmVehicleRow = {
   fills: number
   kg: number
   fillSharePercent: number
+  // Days with at least one fill (zero days are left out of every average).
+  armDays: number
+  dispenserDays: number
+  stationDays: number
 }
 
 export async function getDispenserArmVehicleBreakdown(params: {
@@ -53,7 +57,8 @@ export async function getDispenserArmVehicleBreakdown(params: {
           WHEN quantity_kg <= 12 THEN 'Car'
           ELSE 'Bus / heavy'
         END AS vehicle_class,
-        quantity_kg
+        quantity_kg,
+        ended_at::date AS day
       FROM parsed
       WHERE ended_at >= ${range.from}::date
         AND ended_at < ${range.to}::date + 1
@@ -71,20 +76,38 @@ export async function getDispenserArmVehicleBreakdown(params: {
         SUM(quantity_kg)::float8 AS kg
       FROM classified
       GROUP BY station, serial_number, side, vehicle_class
+    ),
+    arm_days AS (
+      SELECT station, serial_number, side, COUNT(DISTINCT day)::int AS days
+      FROM classified GROUP BY station, serial_number, side
+    ),
+    dispenser_days AS (
+      SELECT station, serial_number, COUNT(DISTINCT day)::int AS days
+      FROM classified GROUP BY station, serial_number
+    ),
+    station_days AS (
+      SELECT station, COUNT(DISTINCT day)::int AS days
+      FROM classified GROUP BY station
     )
     SELECT
-      station,
-      serial_number AS "serialNumber",
-      side,
-      vehicle_class AS "vehicleClass",
-      fills,
-      kg,
+      g.station,
+      g.serial_number AS "serialNumber",
+      g.side,
+      g.vehicle_class AS "vehicleClass",
+      g.fills,
+      g.kg,
       ROUND(
-        fills::numeric * 100
-        / NULLIF(SUM(fills) OVER (PARTITION BY station, serial_number, side), 0),
+        g.fills::numeric * 100
+        / NULLIF(SUM(g.fills) OVER (PARTITION BY g.station, g.serial_number, g.side), 0),
         1
-      )::float8 AS "fillSharePercent"
-    FROM grouped
-    ORDER BY station, serial_number, side, vehicle_class
+      )::float8 AS "fillSharePercent",
+      a.days AS "armDays",
+      d.days AS "dispenserDays",
+      s.days AS "stationDays"
+    FROM grouped AS g
+    JOIN arm_days AS a USING (station, serial_number, side)
+    JOIN dispenser_days AS d USING (station, serial_number)
+    JOIN station_days AS s USING (station)
+    ORDER BY g.station, g.serial_number, g.side, g.vehicle_class
   `)
 }

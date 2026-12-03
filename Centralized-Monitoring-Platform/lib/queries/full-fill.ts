@@ -156,13 +156,24 @@ export async function getUnmeasuredFillCount(params: {
   return row?.count ?? 0
 }
 
+export type PressureBandRow = {
+  // Lower edge of the cascade-pressure band, in bar (band is PRESSURE_BAND_BAR wide).
+  bandStart: number
+  fills: number
+  fullFills: number
+  averageDeliveryPressure: number
+}
+
 export type PressureCorrelationRow = {
   pairedFills: number
   correlation: number | null
   averageCascadePressure: number | null
   averageDeliveryPressure: number | null
   averagePressureGap: number | null
+  bands: PressureBandRow[]
 }
+
+export const PRESSURE_BAND_BAR = 10
 
 // Pair each fill with the latest stationary-cascade priority pressure in the
 // preceding 15 minutes, then summarize the paired measurements.
@@ -180,7 +191,16 @@ export async function getCascadeDeliveryPressureCorrelation(params: {
   const pressureStart = Prisma.sql`(${range.from}::date - INTERVAL '15 minutes')::text`
   const pressureEnd = Prisma.sql`(${range.to}::date + 1)::text`
 
-  const [row] = await prisma.$queryRaw<PressureCorrelationRow[]>(Prisma.sql`
+  const rows = await prisma.$queryRaw<{
+    isTotal: number
+    bandStart: number | null
+    fills: number
+    fullFills: number
+    correlation: number | null
+    averageCascadePressure: number | null
+    averageDeliveryPressure: number | null
+    averagePressureGap: number | null
+  }[]>(Prisma.sql`
     WITH pressure_source AS (
       SELECT station_name, date_time, priority_pressure FROM bukt_compressor_readings
         WHERE date_time >= ${pressureStart} AND date_time < ${pressureEnd} ${pressureStationFilter}
@@ -204,14 +224,15 @@ export async function getCascadeDeliveryPressureCorrelation(params: {
     ), pressure_samples AS (
       SELECT station_name, read_at, MAX(pressure_bar) AS pressure_bar
       FROM parsed_pressure
-      WHERE pressure_bar BETWEEN 0 AND 500
+      -- A zero reading means no cascade signal, not 0 bar, so it is left out.
+      WHERE pressure_bar > 0 AND pressure_bar <= 500
       GROUP BY station_name, read_at
     ), fills AS (
       SELECT ROW_NUMBER() OVER () AS fill_id, station_name,
         ended_at AS fill_at, end_pressure_bar AS delivery_bar
       FROM mv_dispenser_fills AS fill
       WHERE ${rangeCondition(range)}
-        AND fill.end_pressure_bar BETWEEN 0 AND 500
+        AND fill.end_pressure_bar > 0 AND fill.end_pressure_bar <= 500
         ${stationFilter}
     ), events AS (
       SELECT station_name, read_at AS event_at, 0 AS event_type,
@@ -238,16 +259,45 @@ export async function getCascadeDeliveryPressureCorrelation(params: {
       FROM carried_pressure
       WHERE fill_id IS NOT NULL
         AND pressure_group > 0
+    ), matched AS (
+      SELECT cascade_bar, delivery_bar,
+        FLOOR(cascade_bar / ${Prisma.raw(String(PRESSURE_BAND_BAR))}) * ${Prisma.raw(String(PRESSURE_BAND_BAR))} AS band
+      FROM paired
+      WHERE cascade_at >= fill_at - INTERVAL '15 minutes'
+        AND cascade_at <= fill_at
     )
-    SELECT COUNT(*)::int AS "pairedFills",
+    -- One pass: a row per cascade band plus one overall row (GROUPING = 1).
+    SELECT GROUPING(band)::int AS "isTotal",
+      band::float8 AS "bandStart",
+      COUNT(*)::int AS fills,
+      (COUNT(*) FILTER (WHERE delivery_bar >= ${fullFillThreshold}))::int AS "fullFills",
       corr(cascade_bar, delivery_bar)::float8 AS correlation,
       AVG(cascade_bar)::float8 AS "averageCascadePressure",
       AVG(delivery_bar)::float8 AS "averageDeliveryPressure",
       AVG(cascade_bar - delivery_bar)::float8 AS "averagePressureGap"
-    FROM paired
-    WHERE cascade_at >= fill_at - INTERVAL '15 minutes'
-      AND cascade_at <= fill_at
+    FROM matched
+    GROUP BY GROUPING SETS ((band), ())
+    ORDER BY "isTotal", band
   `)
+
+  const total = rows.find((item) => item.isTotal === 1)
+  const row = total && total.fills > 0
+    ? {
+        pairedFills: total.fills,
+        correlation: total.correlation,
+        averageCascadePressure: total.averageCascadePressure,
+        averageDeliveryPressure: total.averageDeliveryPressure,
+        averagePressureGap: total.averagePressureGap,
+        bands: rows
+          .filter((item) => item.isTotal === 0 && item.bandStart !== null)
+          .map((item) => ({
+            bandStart: item.bandStart as number,
+            fills: item.fills,
+            fullFills: item.fullFills,
+            averageDeliveryPressure: item.averageDeliveryPressure ?? 0,
+          })),
+      }
+    : null
 
   return row ?? {
     pairedFills: 0,
@@ -255,5 +305,6 @@ export async function getCascadeDeliveryPressureCorrelation(params: {
     averageCascadePressure: null,
     averageDeliveryPressure: null,
     averagePressureGap: null,
+    bands: [],
   }
 }
