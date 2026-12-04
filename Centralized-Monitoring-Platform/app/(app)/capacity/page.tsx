@@ -6,7 +6,7 @@ import { SortableTable, type SortableRow } from "@/components/sortable-table"
 import { HeroPanel } from "@/components/vehicles/hero-panel"
 import { PageHeader } from "@/components/vehicles/page-header"
 import { RateTrendChart } from "@/components/vehicles/rate-trend-chart"
-import { CHART_COLORS } from "@/lib/chart-colors"
+import { CHART_COLORS, LEVEL_BAR_COLORS } from "@/lib/chart-colors"
 import { getDashboardFilters } from "@/lib/dashboard-filters"
 import {
   getCapacityKgPerHour,
@@ -382,6 +382,17 @@ export default async function CapacityPage({ searchParams }: CapacityPageProps) 
             ]}
             rows={armTableRows}
             levelNames={["Stations", "Dispensers", "Arms", "Vehicle categories"]}
+            levelBarColors={[null, ...LEVEL_BAR_COLORS]}
+            barLegendTitle="Rated capacity used"
+            legends={[
+              {
+                title: "Vehicle mix (share of fills)",
+                items: VEHICLE_CLASS_ORDER.map((vehicleClass) => ({
+                  label: vehicleClass,
+                  color: VEHICLE_CLASS_COLORS[vehicleClass],
+                })),
+              },
+            ]}
           />
         ) : (
           <p className="text-sm text-muted-foreground">

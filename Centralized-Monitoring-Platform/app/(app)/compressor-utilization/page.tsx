@@ -6,7 +6,7 @@ import { SortableTable } from "@/components/sortable-table"
 import { HeroPanel } from "@/components/vehicles/hero-panel"
 import { PageHeader } from "@/components/vehicles/page-header"
 import { RateTrendChart } from "@/components/vehicles/rate-trend-chart"
-import { CHART_COLORS } from "@/lib/chart-colors"
+import { CHART_COLORS, LEVEL_BAR_COLORS } from "@/lib/chart-colors"
 import { getDashboardFilters } from "@/lib/dashboard-filters"
 import type { DateRange } from "@/lib/date-range"
 import { formatDate, formatDecimal, formatInteger, formatPercent } from "@/lib/format"
@@ -321,6 +321,8 @@ export default async function CompressorUtilizationPage({ searchParams }: Compre
           ]}
           rows={groupedRows}
           levelNames={["Stations", "Compressors"]}
+          levelBarColors={[null, LEVEL_BAR_COLORS[0]]}
+          barLegendTitle="Utilization"
           defaultOpenDepth={isAllStations ? 0 : 1}
           emptyMessage="No compressor readings in this period."
         />
