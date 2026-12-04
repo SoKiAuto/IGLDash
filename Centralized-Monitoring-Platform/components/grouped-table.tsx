@@ -51,6 +51,20 @@ type GroupedTableProps = {
   emptyMessage?: string
   // Levels shorter than this start open (0 = everything closed).
   defaultOpenDepth?: number
+  // Progress-bar colour for each level, top first. null hides the bar on that
+  // level (the value is still shown). Leave out to use each cell's own colour.
+  levelBarColors?: (string | null)[]
+  // Heading for the bar-colour legend, for example "Rated capacity used".
+  barLegendTitle?: string
+  // Extra legends shown above the table, for example a vehicle mix.
+  legends?: TableLegend[]
+}
+
+export type TableLegend = {
+  title: string
+  items: { label: string; color: string }[]
+  // "bar" draws a short bar swatch, "dot" a square (default).
+  swatch?: "bar" | "dot"
 }
 
 const LEVEL_ROW_CLASS = [
@@ -76,7 +90,25 @@ function collectIds(rows: GroupedRow[], maxDepth: number, depth = 0, ids = new S
   return ids
 }
 
-function CellContent({ cell }: { cell: GroupedCell }) {
+function Legend({ legend }: { legend: TableLegend }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <span className="font-medium text-muted-foreground">{legend.title}:</span>
+      {legend.items.map((item) => (
+        <span key={item.label} className="inline-flex items-center gap-1.5 text-foreground/80">
+          <i
+            className={legend.swatch === "bar" ? "h-1.5 w-5 rounded-full" : "size-2.5 rounded-sm"}
+            style={{ backgroundColor: item.color }}
+          />
+          {item.label}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+// barColor: a colour overrides the cell's own, null hides the bar.
+function CellContent({ cell, barColor }: { cell: GroupedCell; barColor?: string | null }) {
   if (cell.segments) {
     const total = cell.segments.reduce((sum, segment) => sum + segment.value, 0)
     return (
@@ -110,15 +142,20 @@ function CellContent({ cell }: { cell: GroupedCell }) {
 
   return (
     <div className="flex items-center justify-end gap-2">
-      <div className="h-1.5 w-24 overflow-hidden rounded-full bg-foreground/10">
-        <div
-          className="h-full rounded-full"
-          style={{
-            width: `${Math.min(Math.max(cell.percent, 0), 100)}%`,
-            backgroundColor: cell.color,
-          }}
-        />
-      </div>
+      {barColor === null ? (
+        // Keeps the numbers lined up with the rows that do have a bar.
+        <span className="w-24" aria-hidden="true" />
+      ) : (
+        <div className="h-1.5 w-24 overflow-hidden rounded-full bg-foreground/10">
+          <div
+            className="h-full rounded-full"
+            style={{
+              width: `${Math.min(Math.max(cell.percent, 0), 100)}%`,
+              backgroundColor: barColor ?? cell.color,
+            }}
+          />
+        </div>
+      )}
       <span className="w-16 text-right tabular-nums">{value}</span>
     </div>
   )
@@ -130,6 +167,9 @@ export function GroupedTable({
   levelNames,
   emptyMessage = "No data in this period.",
   defaultOpenDepth = 0,
+  levelBarColors,
+  barLegendTitle = "Bar colour",
+  legends = [],
 }: GroupedTableProps) {
   const [sort, setSort] = useState<SortState>(null)
   const [open, setOpen] = useState<Set<string>>(() => collectIds(rows, defaultOpenDepth))
@@ -174,6 +214,9 @@ export function GroupedTable({
   }
 
   function renderRows(level: GroupedRow[], depth: number): ReactNode {
+    const barColor = levelBarColors
+      ? levelBarColors[Math.min(depth, levelBarColors.length - 1)]
+      : undefined
     return level.map((row) => {
       const hasChildren = Boolean(row.children?.length)
       const isOpen = open.has(row.id)
@@ -218,7 +261,7 @@ export function GroupedTable({
               }
               return (
                 <TableCell key={column.key} className={isRight ? "text-right tabular-nums" : undefined}>
-                  {cell ? <CellContent cell={cell} /> : <span className="text-muted-foreground">—</span>}
+                  {cell ? <CellContent cell={cell} barColor={barColor} /> : <span className="text-muted-foreground">—</span>}
                 </TableCell>
               )
             })}
@@ -229,8 +272,27 @@ export function GroupedTable({
     })
   }
 
+  // Legend for the bar colours, built from the level names so it always matches.
+  const barLegend: TableLegend | null = levelBarColors
+    ? {
+        title: barLegendTitle,
+        swatch: "bar",
+        items: levelBarColors.flatMap((color, depth) =>
+          color && levelNames?.[depth] ? [{ label: levelNames[depth], color }] : []
+        ),
+      }
+    : null
+  const allLegends = [...(barLegend && barLegend.items.length > 0 ? [barLegend] : []), ...legends]
+
   return (
     <>
+      {allLegends.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-border/70 bg-background/40 px-3 py-2">
+          {allLegends.map((legend) => (
+            <Legend key={legend.title} legend={legend} />
+          ))}
+        </div>
+      )}
       {maxDepth > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted-foreground">Expand to</span>
