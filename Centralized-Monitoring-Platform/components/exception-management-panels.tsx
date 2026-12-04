@@ -281,9 +281,6 @@ export function ExceptionManagementPanels(props: ExceptionManagementPanelsProps)
           <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground"><span className="size-1.5 animate-pulse rounded-full bg-emerald-400" /> Monitoring</span>
         </div>
       </div>
-      <div className="lg:col-span-12">
-        <AmrAlarmsPanel alarms={props.amrAlarms} unavailable={props.amrAlarmsUnavailable} />
-      </div>
       <div className="lg:col-span-7">
         <PowerOutagesPanel
           hasPowerData={props.hasPowerData}
@@ -294,6 +291,9 @@ export function ExceptionManagementPanels(props: ExceptionManagementPanelsProps)
       </div>
       <div className="lg:col-span-5">
         <AvailabilityPanel stations={props.lowestUptime} unavailable={props.availabilityUnavailable} />
+      </div>
+      <div className="lg:col-span-12">
+        <AmrAlarmsPanel alarms={props.amrAlarms} unavailable={props.amrAlarmsUnavailable} />
       </div>
       <div className="lg:col-span-12 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-xs text-muted-foreground">
         <span>Snapshot generated {updatedAt} IST · {props.rangeLabel}</span>

@@ -1,6 +1,7 @@
 import { DashboardPanel } from "@/components/dashboard-panel"
 import { ChangeBadge } from "@/components/overview/change-badge"
 import { KpiStrip, type Metric } from "@/components/overview/kpi-strip"
+import { GroupedTable, type GroupedRow } from "@/components/grouped-table"
 import { SortableTable, type SortableRow } from "@/components/sortable-table"
 import { HeroPanel } from "@/components/vehicles/hero-panel"
 import { PageHeader } from "@/components/vehicles/page-header"
@@ -19,7 +20,10 @@ import {
   sumOf,
 } from "@/lib/overview"
 import { getDispenserSummary } from "@/lib/queries/dispensers"
-import { getDispenserArmVehicleBreakdown } from "@/lib/queries/dispenser-arms"
+import {
+  getDispenserArmVehicleBreakdown,
+  type DispenserArmVehicleRow,
+} from "@/lib/queries/dispenser-arms"
 import { getDailyVehicles, getFillDateBounds } from "@/lib/queries/vehicles"
 import { requireSession } from "@/lib/session"
 import { ALL_STATIONS, getStationName } from "@/lib/stations"
@@ -44,6 +48,121 @@ function averageActiveKg(days: DayKg[]) {
   return active.length > 0 ? sumOf(active, (day) => day.kg) / active.length : 0
 }
 
+const VEHICLE_CLASS_ORDER = ["Auto / small", "Car", "Bus / heavy"] as const
+const VEHICLE_CLASS_COLORS: Record<string, string> = {
+  "Auto / small": CHART_COLORS.primary,
+  Car: CHART_COLORS.good,
+  "Bus / heavy": CHART_COLORS.warning,
+}
+const HOURS_PER_DAY = 24
+
+type ArmTotals = { fills: number; kg: number; byClass: Record<string, number> }
+
+function totalsOf(rows: DispenserArmVehicleRow[]): ArmTotals {
+  const byClass: Record<string, number> = {}
+  let fills = 0
+  let kg = 0
+  for (const row of rows) {
+    fills += row.fills
+    kg += row.kg
+    byClass[row.vehicleClass] = (byClass[row.vehicleClass] ?? 0) + row.fills
+  }
+  return { fills, kg, byClass }
+}
+
+function groupBy<T>(items: T[], keyOf: (item: T) => string) {
+  const groups = new Map<string, T[]>()
+  for (const item of items) {
+    const key = keyOf(item)
+    const group = groups.get(key)
+    if (group) group.push(item)
+    else groups.set(key, [item])
+  }
+  return groups
+}
+
+// Station → dispenser → arm → vehicle category. Each group row holds the totals of
+// its children. Rated capacity used divides gas sold by (active days × rating), so
+// days without any fill never pull the figure down.
+function buildArmTree(rows: DispenserArmVehicleRow[]): GroupedRow[] {
+  const allFills = rows.reduce((total, row) => total + row.fills, 0)
+
+  const cells = (
+    name: string,
+    totals: ArmTotals,
+    ratedKg: number,
+    parentFills: number,
+    shareCaption: string,
+    showMix: boolean
+  ): GroupedRow["cells"] => {
+    const utilization = utilizationPercent(totals.kg, ratedKg)
+    const share = parentFills > 0 ? (totals.fills / parentFills) * 100 : 0
+    return {
+      name: { text: name, sort: name },
+      fills: { text: formatInteger(totals.fills), sort: totals.fills },
+      kg: { text: formatInteger(totals.kg), sort: totals.kg },
+      ...(showMix && {
+        mix: {
+          text: "",
+          sort: totals.fills > 0 ? (totals.byClass["Car"] ?? 0) / totals.fills : 0,
+          segments: VEHICLE_CLASS_ORDER.map((vehicleClass) => ({
+            label: vehicleClass,
+            value: totals.byClass[vehicleClass] ?? 0,
+            color: VEHICLE_CLASS_COLORS[vehicleClass],
+          })),
+        },
+      }),
+      utilization: {
+        text: utilization === null ? "--" : formatPercent(utilization),
+        sort: utilization ?? -1,
+        percent: utilization ?? 0,
+        color: CHART_COLORS.primary,
+      },
+      share: { text: formatPercent(share), sort: share, caption: shareCaption },
+    }
+  }
+
+  return [...groupBy(rows, (row) => row.station)].map(([station, stationRows]) => {
+    const ratedPerDay = getCapacityKgPerHour(station) * HOURS_PER_DAY
+    const stationTotals = totalsOf(stationRows)
+    const dispensers = groupBy(stationRows, (row) => row.serialNumber)
+
+    return {
+      id: `s:${station}`,
+      cells: cells(
+        getStationName(station),
+        stationTotals,
+        stationRows[0].stationDays * dispensers.size * ratedPerDay,
+        allFills,
+        "of total",
+        true
+      ),
+      children: [...dispensers].map(([serial, dispenserRows]) => {
+        const dispenserTotals = totalsOf(dispenserRows)
+        const arms = groupBy(dispenserRows, (row) => row.side)
+        return {
+          id: `d:${station}|${serial}`,
+          cells: cells(serial, dispenserTotals, dispenserRows[0].dispenserDays * ratedPerDay, stationTotals.fills, "of station", true),
+          children: [...arms].map(([side, armRows]) => {
+            const armTotals = totalsOf(armRows)
+            const armRated = armRows[0].armDays * ratedPerDay
+            return {
+              id: `a:${station}|${serial}|${side}`,
+              cells: cells(`Arm ${side}`, armTotals, armRated, dispenserTotals.fills, "of dispenser", true),
+              children: [...armRows]
+                .sort((a, b) => VEHICLE_CLASS_ORDER.indexOf(a.vehicleClass) - VEHICLE_CLASS_ORDER.indexOf(b.vehicleClass))
+                .map((row) => ({
+                  id: `c:${station}|${serial}|${side}|${row.vehicleClass}`,
+                  cells: cells(row.vehicleClass, totalsOf([row]), armRated, armTotals.fills, "of arm", false),
+                })),
+            }
+          }),
+        }
+      }),
+    }
+  })
+}
+
 export default async function CapacityPage({ searchParams }: CapacityPageProps) {
   await requireSession()
 
@@ -61,11 +180,6 @@ export default async function CapacityPage({ searchParams }: CapacityPageProps) 
   const { station, range } = filters
   const stationLabel =
     station === ALL_STATIONS ? "All stations" : getStationName(station)
-  const periodDays =
-    Math.floor(
-      (Date.parse(`${range.to}T00:00:00Z`) - Date.parse(`${range.from}T00:00:00Z`)) /
-        86_400_000
-    ) + 1
 
   const bounds = await getFillDateBounds()
   const previousRange = bounds ? getComparisonRange(range, bounds.earliest) : null
@@ -159,33 +273,7 @@ export default async function CapacityPage({ searchParams }: CapacityPageProps) 
     },
   }))
 
-  const armTableRows: SortableRow[] = armBreakdown.map((row) => {
-    const ratedCapacityKg = getCapacityKgPerHour(row.station) * 24 * periodDays
-    const utilization = utilizationPercent(row.kg, ratedCapacityKg)
-    return {
-      id: `${row.station}|${row.serialNumber}|${row.side}|${row.vehicleClass}`,
-      cells: {
-        station: { text: getStationName(row.station), sort: getStationName(row.station) },
-        arm: {
-          text: `${row.serialNumber} · ${row.side}`,
-          sort: `${row.serialNumber} ${row.side}`,
-        },
-        vehicleClass: { text: row.vehicleClass, sort: row.vehicleClass },
-        fills: { text: formatInteger(row.fills), sort: row.fills },
-        kg: { text: formatInteger(row.kg), sort: row.kg },
-        utilization: {
-          text: utilization === null ? "--" : formatPercent(utilization),
-          sort: utilization ?? -1,
-          percent: utilization ?? 0,
-          color: CHART_COLORS.primary,
-        },
-        fillShare: {
-          text: formatPercent(row.fillSharePercent),
-          sort: row.fillSharePercent,
-        },
-      },
-    }
-  })
+  const armTableRows = buildArmTree(armBreakdown)
 
   const metrics: Metric[] = [
     {
@@ -280,21 +368,20 @@ export default async function CapacityPage({ searchParams }: CapacityPageProps) 
 
       <DashboardPanel
         title="Dispenser utilization by arm and vehicle category"
-        description="Utilization uses the existing station per-dispenser rating for each arm over 24 hours per calendar day. Vehicle type is estimated from fill size: auto-rickshaw up to 4 kg, car over 4 through 12 kg, and heavy over 12 kg."
+        description="Open a station to see its dispensers, a dispenser to see its arms, and an arm to see vehicle categories. Every row shows the totals of the rows inside it. Rated capacity used = average gas sold per active day ÷ rated capacity per day (days with no fills are left out); arms and categories add up to their dispenser. Share of fills is the row's share of the level above. Vehicle type is estimated from fill size: auto up to 4 kg, car over 4 to 12 kg, heavy over 12 kg."
       >
         {armTableRows.length > 0 ? (
-          <SortableTable
+          <GroupedTable
             columns={[
-              { key: "station", label: "Station", align: "left" },
-              { key: "arm", label: "Dispenser arm", align: "left" },
-              { key: "vehicleClass", label: "Vehicle category", align: "left" },
+              { key: "name", label: "Station / dispenser / arm", align: "left" },
               { key: "fills", label: "Fills" },
               { key: "kg", label: "Gas (kg)" },
+              { key: "mix", label: "Vehicle mix" },
               { key: "utilization", label: "Rated capacity used" },
-              { key: "fillShare", label: "Share of arm fills" },
+              { key: "share", label: "Share of fills" },
             ]}
             rows={armTableRows}
-            pageSize={15}
+            levelNames={["Stations", "Dispensers", "Arms", "Vehicle categories"]}
           />
         ) : (
           <p className="text-sm text-muted-foreground">

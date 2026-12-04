@@ -1,6 +1,7 @@
 import { BreakdownTable } from "@/components/full-fill/breakdown-table"
 import { DashboardPanel } from "@/components/dashboard-panel"
 import { FullFillChart } from "@/components/full-fill/full-fill-chart"
+import { PressureCorrelation } from "@/components/full-fill/pressure-correlation"
 import { VehicleClassChart } from "@/components/full-fill/vehicle-class-chart"
 import { ChangeBadge } from "@/components/overview/change-badge"
 import { KpiStrip, type Metric } from "@/components/overview/kpi-strip"
@@ -30,6 +31,7 @@ import {
   getFullFillByVehicleClass,
   getUnmeasuredFillCount,
   getCascadeDeliveryPressureCorrelation,
+  PRESSURE_BAND_BAR,
 } from "@/lib/queries/full-fill"
 import { getDailyVehicles, getFillDateBounds } from "@/lib/queries/vehicles"
 import { requireSession } from "@/lib/session"
@@ -255,42 +257,14 @@ export default async function FullFillPage({ searchParams }: FullFillPageProps) 
 
       <DashboardPanel
         title="Stationary cascade and delivery pressure correlation"
-        description="Stationary cascade pressure uses priority_pressure; delivery pressure uses the dispenser fill end pressure. Each fill is paired with the latest cascade reading from the prior 15 minutes."
+        description="How the stationary cascade (priority) pressure relates to the pressure delivered into the vehicle. Each fill is paired with the latest cascade reading from the 15 minutes before it; zero readings are left out."
       >
         {pressureCorrelation.pairedFills > 0 ? (
-          <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <dt className="text-sm text-muted-foreground">Paired fills</dt>
-              <dd className="text-xl font-semibold">{formatInteger(pressureCorrelation.pairedFills)}</dd>
-            </div>
-            <div>
-              <dt className="text-sm text-muted-foreground">Pearson correlation</dt>
-              <dd className="text-xl font-semibold">
-                {pressureCorrelation.correlation === null
-                  ? "--"
-                  : formatDecimal(pressureCorrelation.correlation)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm text-muted-foreground">Avg cascade pressure</dt>
-              <dd className="text-xl font-semibold">
-                {pressureCorrelation.averageCascadePressure === null
-                  ? "--"
-                  : `${formatDecimal(pressureCorrelation.averageCascadePressure)} bar`}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm text-muted-foreground">Avg delivery pressure</dt>
-              <dd className="text-xl font-semibold">
-                {pressureCorrelation.averageDeliveryPressure === null
-                  ? "--"
-                  : `${formatDecimal(pressureCorrelation.averageDeliveryPressure)} bar`}
-              </dd>
-            </div>
-            <div className="text-sm text-muted-foreground sm:col-span-2 lg:col-span-4">
-              Average cascade minus delivery pressure: {pressureCorrelation.averagePressureGap === null ? "--" : `${formatDecimal(pressureCorrelation.averagePressureGap)} bar`}.
-            </div>
-          </dl>
+          <PressureCorrelation
+            {...pressureCorrelation}
+            bandWidth={PRESSURE_BAND_BAR}
+            targetBar={FULL_FILL_THRESHOLD_BAR}
+          />
         ) : (
           <p className="text-sm text-muted-foreground">
             No fills in this period had a valid priority-pressure reading at the same station within the preceding 15 minutes.

@@ -18,11 +18,24 @@ function createAmrPool() {
   })
 }
 
-export const amrPool = globalForAmr.amrPool ?? createAmrPool()
-
-if (process.env.NODE_ENV !== "production") {
-  globalForAmr.amrPool = amrPool
+function getAmrPool() {
+  if (globalForAmr.amrPool) return globalForAmr.amrPool
+  const pool = createAmrPool()
+  // Kept in every environment so production also reuses one pool.
+  globalForAmr.amrPool = pool
+  return pool
 }
+
+// The pool is created on first use, not on import. `next build` imports every
+// route to collect its config, and the build has no AMR_DB_URL, so creating
+// the pool at import time failed the build.
+export const amrPool = new Proxy({} as Pool, {
+  get(_target, property) {
+    const pool = getAmrPool()
+    const value = Reflect.get(pool, property, pool)
+    return typeof value === "function" ? value.bind(pool) : value
+  },
+})
 
 export type CustomerItem = {
   id: string

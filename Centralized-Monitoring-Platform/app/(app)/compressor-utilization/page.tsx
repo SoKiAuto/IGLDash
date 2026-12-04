@@ -1,7 +1,8 @@
 import { DashboardPanel } from "@/components/dashboard-panel"
 import { ChangeBadge } from "@/components/overview/change-badge"
 import { KpiStrip, type Metric } from "@/components/overview/kpi-strip"
-import { SortableTable, type SortableRow } from "@/components/sortable-table"
+import { GroupedTable, type GroupedRow } from "@/components/grouped-table"
+import { SortableTable } from "@/components/sortable-table"
 import { HeroPanel } from "@/components/vehicles/hero-panel"
 import { PageHeader } from "@/components/vehicles/page-header"
 import { RateTrendChart } from "@/components/vehicles/rate-trend-chart"
@@ -40,9 +41,16 @@ function sum(rows: CompressorDayRow[]) {
   return rows.reduce((total, row) => total + row.runHours, 0)
 }
 
-// Hours run divided by the hours in every day a compressor reported (24 each).
+// Days where the counter did not move are left out of every average, so a
+// compressor that was off (or not logging) does not drag the figures down.
+function runningDays(rows: CompressorDayRow[]) {
+  return rows.filter((row) => row.runHours > 0)
+}
+
+// Hours run divided by 24 hours for every day a compressor actually ran.
 function utilizationOf(rows: CompressorDayRow[]) {
-  return rows.length > 0 ? (sum(rows) / (rows.length * HOURS_PER_DAY)) * 100 : null
+  const running = runningDays(rows)
+  return running.length > 0 ? (sum(running) / (running.length * HOURS_PER_DAY)) * 100 : null
 }
 
 // Utilization per calendar day; null when no compressor reported that day.
@@ -117,7 +125,8 @@ export default async function CompressorUtilizationPage({ searchParams }: Compre
   const runHours = sum(rows)
   const previousRunHours = previousRows ? sum(previousRows) : 0
   const compressorCount = new Set(rows.map((row) => `${row.station}|${row.unit}`)).size
-  const averageHoursPerDay = rows.length > 0 ? runHours / rows.length : 0
+  const runningRowCount = runningDays(rows).length
+  const averageHoursPerDay = runningRowCount > 0 ? runHours / runningRowCount : 0
 
   const series = dailySeries(rows, range)
   const previousSeries = previousRows && previousRange ? dailySeries(previousRows, previousRange) : null
@@ -133,64 +142,80 @@ export default async function CompressorUtilizationPage({ searchParams }: Compre
     null
   )
 
-  // Per compressor.
+  // Per compressor. Only days with running hours count towards days and averages.
   const unitMap = new Map<string, { station: string; unit: string; hours: number; days: number }>()
   for (const row of rows) {
     const key = `${row.station}|${row.unit}`
     const current = unitMap.get(key) ?? { station: row.station, unit: row.unit, hours: 0, days: 0 }
     current.hours += row.runHours
-    current.days += 1
+    if (row.runHours > 0) current.days += 1
     unitMap.set(key, current)
   }
   const units = [...unitMap.values()].map((item) => ({
     ...item,
     label: parseCompressorUnit(item.unit).label,
-    utilization: (item.hours / (item.days * HOURS_PER_DAY)) * 100,
+    utilization: item.days > 0 ? (item.hours / (item.days * HOURS_PER_DAY)) * 100 : null,
   }))
   const mostUsed = units.reduce<(typeof units)[number] | null>(
-    (top, item) => (top === null || item.utilization > top.utilization ? item : top),
+    (top, item) =>
+      item.utilization !== null && (top === null || item.utilization > (top.utilization ?? -1))
+        ? item
+        : top,
     null
   )
 
-  const compressorRows: SortableRow[] = units
-    .sort((a, b) => b.utilization - a.utilization)
-    .map((item) => ({
-      id: `${item.station}|${item.unit}`,
-      cells: {
-        station: { text: getStationName(item.station), sort: getStationName(item.station) },
-        compressor: { text: item.label, sort: item.label },
-        hours: { text: `${formatDecimal(item.hours)} h`, sort: item.hours },
-        days: { text: formatInteger(item.days), sort: item.days },
-        average: { text: `${formatDecimal(item.hours / item.days)} h`, sort: item.hours / item.days },
-        utilization: {
-          text: formatPercent(item.utilization),
-          sort: item.utilization,
-          percent: item.utilization,
-          color: CHART_COLORS.primary,
-        },
-      },
-    }))
+  const utilizationCell = (value: number | null) => ({
+    text: value === null ? "--" : formatPercent(value),
+    sort: value ?? -1,
+    percent: value ?? 0,
+    color: CHART_COLORS.primary,
+  })
 
-  // Per station.
-  const stationRows: SortableRow[] = stationsWithData
+  // Station rows hold the totals of their compressors; open one to see each compressor.
+  const groupedRows: GroupedRow[] = stationsWithData
     .filter((candidate) => isAllStations || candidate.code === station)
     .map((candidate) => {
-      const stationData = rows.filter((row) => row.station === candidate.code)
-      const stationUnits = new Set(stationData.map((row) => row.unit)).size
-      const value = utilizationOf(stationData) ?? 0
+      const stationUnits = units
+        .filter((item) => item.station === candidate.code)
+        .sort((a, b) => (b.utilization ?? -1) - (a.utilization ?? -1))
+      const hours = stationUnits.reduce((total, item) => total + item.hours, 0)
+      // Compressor-days with running hours, the base for the station averages.
+      const compressorDays = stationUnits.reduce((total, item) => total + item.days, 0)
+      const calendarDays = new Set(
+        rows.filter((row) => row.station === candidate.code && row.runHours > 0).map((row) => row.day)
+      ).size
+      const value = compressorDays > 0 ? (hours / (compressorDays * HOURS_PER_DAY)) * 100 : null
+      const average = compressorDays > 0 ? hours / compressorDays : null
       return {
         id: candidate.code,
         cells: {
-          station: { text: candidate.name, sort: candidate.name },
-          compressors: { text: formatInteger(stationUnits), sort: stationUnits },
-          hours: { text: `${formatDecimal(sum(stationData))} h`, sort: sum(stationData) },
-          utilization: {
-            text: formatPercent(value),
-            sort: value,
-            percent: value,
-            color: CHART_COLORS.primary,
+          name: { text: candidate.name, sort: candidate.name },
+          compressors: { text: formatInteger(stationUnits.length), sort: stationUnits.length },
+          hours: { text: `${formatDecimal(hours)} h`, sort: hours },
+          days: { text: formatInteger(calendarDays), sort: calendarDays },
+          average: {
+            text: average === null ? "--" : `${formatDecimal(average)} h`,
+            sort: average ?? -1,
+            caption: "per compressor",
           },
+          utilization: utilizationCell(value),
         },
+        children: stationUnits.map((item) => {
+          const unitAverage = item.days > 0 ? item.hours / item.days : null
+          return {
+            id: `${item.station}|${item.unit}`,
+            cells: {
+              name: { text: item.label, sort: item.label },
+              hours: { text: `${formatDecimal(item.hours)} h`, sort: item.hours },
+              days: { text: formatInteger(item.days), sort: item.days },
+              average: {
+                text: unitAverage === null ? "--" : `${formatDecimal(unitAverage)} h`,
+                sort: unitAverage ?? -1,
+              },
+              utilization: utilizationCell(item.utilization),
+            },
+          }
+        }),
       }
     })
 
@@ -213,7 +238,7 @@ export default async function CompressorUtilizationPage({ searchParams }: Compre
       label: "Average run per day",
       value: formatDecimal(averageHoursPerDay),
       unit: "h",
-      note: "Per compressor, per reporting day",
+      note: "Per compressor, per running day",
     },
     {
       label: "Peak day",
@@ -227,7 +252,7 @@ export default async function CompressorUtilizationPage({ searchParams }: Compre
     },
     {
       label: "Most used compressor",
-      value: mostUsed ? formatPercent(mostUsed.utilization) : "--",
+      value: mostUsed?.utilization != null ? formatPercent(mostUsed.utilization) : "--",
       note: mostUsed
         ? `${getStationName(mostUsed.station)} · ${mostUsed.label}`
         : undefined,
@@ -281,46 +306,29 @@ export default async function CompressorUtilizationPage({ searchParams }: Compre
 
       <KpiStrip metrics={metrics} />
 
-      {isAllStations && stationRows.length > 1 && (
-        <DashboardPanel
-          title="By station"
-          description="Click a column heading to sort. Utilization is running hours as a share of 24 hours per reporting day."
-        >
-          <SortableTable
-            columns={[
-              { key: "station", label: "Station", align: "left" },
-              { key: "compressors", label: "Compressors" },
-              { key: "hours", label: "Running hours" },
-              { key: "utilization", label: "Utilization" },
-            ]}
-            rows={stationRows}
-            pageSize={10}
-          />
-        </DashboardPanel>
-      )}
-
       <DashboardPanel
-        title="By compressor"
-        description="Most used first. Click a column heading to sort."
+        title="By station and compressor"
+        description="Open a station to see its compressors; station rows show the totals of their compressors. Utilization is running hours as a share of 24 hours per running day. Days on which a compressor did not run are left out of days, averages and utilization. Click a column heading to sort."
       >
-        <SortableTable
+        <GroupedTable
           columns={[
-            { key: "station", label: "Station", align: "left" },
-            { key: "compressor", label: "Compressor", align: "left" },
+            { key: "name", label: "Station / compressor", align: "left" },
+            { key: "compressors", label: "Compressors" },
             { key: "hours", label: "Running hours" },
-            { key: "days", label: "Days reporting" },
+            { key: "days", label: "Days running" },
             { key: "average", label: "Avg per day" },
             { key: "utilization", label: "Utilization" },
           ]}
-          rows={compressorRows}
-          pageSize={10}
+          rows={groupedRows}
+          levelNames={["Stations", "Compressors"]}
+          defaultOpenDepth={isAllStations ? 0 : 1}
           emptyMessage="No compressor readings in this period."
         />
       </DashboardPanel>
 
       <DashboardPanel
         title="Compressor flow-capacity utilization"
-        description="Time-weighted flow readings are averaged per compressor. Utilization is actual flow ÷ rated flow × 100."
+        description="Time-weighted flow readings are averaged per compressor while it is running (zero-flow readings are left out). Utilization is actual flow ÷ rated flow × 100."
       >
         {flowRows.length > 0 ? (
           <SortableTable
