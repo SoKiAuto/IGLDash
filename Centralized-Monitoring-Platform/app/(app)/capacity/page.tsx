@@ -382,7 +382,7 @@ export default async function CapacityPage({ searchParams }: CapacityPageProps) 
             ]}
             rows={armTableRows}
             levelNames={["Stations", "Dispensers", "Arms", "Vehicle categories"]}
-            levelBarColors={[null, ...LEVEL_BAR_COLORS]}
+            levelBarColors={[CHART_COLORS.primary, ...LEVEL_BAR_COLORS]}
             barLegendTitle="Rated capacity used"
             legends={[
               {

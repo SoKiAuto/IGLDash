@@ -321,7 +321,7 @@ export default async function CompressorUtilizationPage({ searchParams }: Compre
           ]}
           rows={groupedRows}
           levelNames={["Stations", "Compressors"]}
-          levelBarColors={[null, LEVEL_BAR_COLORS[0]]}
+          levelBarColors={[CHART_COLORS.primary, LEVEL_BAR_COLORS[0]]}
           barLegendTitle="Utilization"
           defaultOpenDepth={isAllStations ? 0 : 1}
           emptyMessage="No compressor readings in this period."
